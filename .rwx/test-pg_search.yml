@@ -34,19 +34,13 @@ tasks:
       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
       rustup component add llvm-tools-preview
 
-  - key: pgrx-version
-    use: [code, rust]
+  - key: cargo-pgrx
+    use: [rust, code]
     run: |
-      cd pg_search
-      cargo tree --depth 1 -i pgrx -p pg_search | head -n 1 | sed -E 's/.*v([0-9]+\.[0-9]+\.[0-9]+).*/\1/' > "$RWX_VALUES/version"
+      PGRX_VERSION=$(sed -nE 's/^pgrx[[:space:]]*=[[:space:]]*"=?([^"]+)"/\1/p' Cargo.toml)
+      cargo install -j "$(nproc)" --locked cargo-pgrx --version $PGRX_VERSION --debug
     filter:
       - Cargo.toml
-      - Cargo.lock
-      - pg_search/Cargo.toml
-
-  - key: cargo-pgrx
-    use: [rust, pgrx-version]
-    run: cargo install -j "$(nproc)" --locked cargo-pgrx --version "${{ tasks.pgrx-version.values.version }}" --debug
 
   - key: cargo-llvm-cov
     use: [rust, llvm-tools-preview]
@@ -132,5 +126,3 @@ tasks:
       RUST_BACKTRACE=1 cargo llvm-cov --jobs $(nproc) --features pg18 --no-default-features --lcov --output-path ../coverage-unit-18-system-x64.lcov
 
       # TODO add the rest of the tests
-
-
