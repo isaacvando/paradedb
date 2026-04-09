@@ -1,0 +1,201 @@
+base:
+  image: ubuntu:24.04
+  config: rwx/base 1.0.0
+  arch: x86_64
+
+tasks:
+  - key: code
+    call: git/clone 2.0.7
+    with:
+      repository: https://github.com/isaacvando/paradedb.git
+      ref: ${{ init.commit-sha }}
+      github-token: ${{ github.token }}
+
+  - key: rust-version
+    use: code
+    run: |
+      sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml > "$RWX_VALUES/version"
+    filter:
+      - rust-toolchain.toml
+
+  - key: rust
+    call: rust-lang/install 1.0.6
+    with:
+      rust-version: ${{ tasks.rust-version.values.version }}
+
+  - key: llvm-tools-preview
+    use: rust
+    run: rustup component add llvm-tools-preview
+
+  - key: pgrx-version
+    use: [code, rust]
+    run: |
+      cd pg_search
+      cargo tree --depth 1 -i pgrx -p pg_search | head -n 1 | sed -E 's/.*v([0-9]+\.[0-9]+\.[0-9]+).*/\1/' > "$RWX_VALUES/version"
+    filter:
+      - Cargo.toml
+      - Cargo.lock
+      - pg_search/Cargo.toml
+
+  - key: cargo-pgrx
+    use: [rust, pgrx-version]
+    run: cargo install -j "$(nproc)" --locked cargo-pgrx --version "${{ tasks.pgrx-version.values.version }}" --debug
+
+  - key: cargo-llvm-cov
+    use: rust
+    run: cargo install cargo-llvm-cov --locked
+
+  - key: prepare-variant
+    use: [code, rust, llvm-tools-preview, cargo-pgrx, cargo-llvm-cov]
+    run: |
+      set -euo pipefail
+
+      sudo apt-get update
+      sudo apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        clang \
+        curl \
+        flex \
+        bison \
+        git \
+        gnupg \
+        libcurl4-openssl-dev \
+        libkrb5-dev \
+        liblz4-dev \
+        libreadline-dev \
+        libssl-dev \
+        libzstd-dev \
+        lsof \
+        pkg-config \
+        wget \
+        zlib1g-dev
+
+      if [ "${{ init.pg-impl }}" = "system" ]; then
+        curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor | sudo tee /usr/share/keyrings/postgresql.gpg >/dev/null
+        echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] http://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+        sudo apt-get update
+        sudo apt-get install -y "postgresql-${{ init.pg-version }}" "postgresql-server-dev-${{ init.pg-version }}"
+        cargo pgrx init "--pg${{ init.pg-version }}=/usr/lib/postgresql/${{ init.pg-version }}/bin/pg_config"
+        PG_CONFIG_PATH="/usr/lib/postgresql/${{ init.pg-version }}/bin/pg_config"
+      else
+        cargo pgrx init "--pg${{ init.pg-version }}=download" --configure-flag="--without-readline"
+        PG_CONFIG_PATH="$(ls -d ~/.pgrx/${{ init.pg-version }}.*/pgrx-install/bin/pg_config | head -n 1)"
+
+        eval "$(cargo llvm-cov show-env --export-prefix)"
+        cargo llvm-cov clean --workspace
+        env | grep -E '^(RUSTC_WRAPPER=|LLVM_PROFILE_FILE=|CARGO_LLVM_COV|__CARGO_LLVM_COV)' > llvm-env.txt
+        while IFS='=' read -r name value; do
+          [ -n "$name" ] || continue
+          printf '%s' "$value" > "$RWX_ENV/$name"
+        done < llvm-env.txt
+      fi
+
+      git clone --branch v0.8.1 https://github.com/pgvector/pgvector.git
+      (
+        cd pgvector
+        make -j"$(nproc)" PG_CONFIG="$PG_CONFIG_PATH"
+        sudo make install -j"$(nproc)" PG_CONFIG="$PG_CONFIG_PATH"
+      )
+
+      if [ "${{ init.pg-version }}" = "15" ]; then
+        CITUS_VERSION=v13.0.1
+        CITUS_CONFIGURE_FLAGS=--without-libcurl
+      else
+        CITUS_VERSION=v14.0.0
+        CITUS_CONFIGURE_FLAGS=
+      fi
+
+      git clone --depth 1 --branch "$CITUS_VERSION" https://github.com/citusdata/citus.git
+      (
+        cd citus
+        PG_CONFIG="$PG_CONFIG_PATH" ./configure $CITUS_CONFIGURE_FLAGS
+        make -j"$(nproc)" PG_CONFIG="$PG_CONFIG_PATH"
+        sudo make install -j"$(nproc)" PG_CONFIG="$PG_CONFIG_PATH"
+      )
+
+      sed -i "s/^#shared_preload_libraries = .*/shared_preload_libraries = 'citus,pg_search'/" "$HOME/.pgrx/data-${{ init.pg-version }}/postgresql.conf"
+      sed -i "s/^max_connections = .*/max_connections = 300/" "$HOME/.pgrx/data-${{ init.pg-version }}/postgresql.conf"
+
+      cd pg_search
+      if [ "${{ init.pg-impl }}" = "system" ]; then
+        cargo pgrx install --sudo --features block_tracker --pg-config="$PG_CONFIG_PATH"
+      else
+        cargo pgrx install --pg-config "$PG_CONFIG_PATH" --features="pg${{ init.pg-version }},block_tracker"
+      fi
+    filter:
+      - Cargo.toml
+      - Cargo.lock
+      - macros/**
+      - pg_search/**
+      - tokenizers/**
+
+  - key: run-tests
+    use: [code, cargo-pgrx, cargo-llvm-cov, prepare-variant]
+    run: |
+      set -euo pipefail
+      mkdir -p coverage-reports
+
+      cleanup() {
+        status=$?
+        set +e
+        cleanup_failed=0
+
+        if [ "${{ init.pg-impl }}" = "pgrx" ]; then
+          cargo pgrx stop pg${{ init.pg-version }} || cleanup_failed=1
+          cargo llvm-cov report --lcov --output-path "coverage-reports/coverage-combined-pgrx-${{ init.pg-version }}.lcov" || cleanup_failed=1
+        fi
+
+        if [ -f "$HOME/.pgrx/${{ init.pg-version }}.log" ]; then
+          cat "$HOME/.pgrx/${{ init.pg-version }}.log" || true
+        fi
+
+        if [ "$status" -ne 0 ]; then
+          exit "$status"
+        fi
+
+        if [ "$cleanup_failed" -ne 0 ]; then
+          exit "$cleanup_failed"
+        fi
+      }
+
+      trap cleanup EXIT
+
+      if [ "${{ init.pg-impl }}" = "system" ]; then
+        sudo chown -R "$(whoami)" /var/run/postgresql/
+        export DATABASE_URL="postgresql://localhost:288${{ init.pg-version }}/postgres"
+        export PG_CONFIG="/usr/lib/postgresql/${{ init.pg-version }}/bin/pg_config"
+
+        RUST_BACKTRACE=1 cargo pgrx start pg${{ init.pg-version }}
+        RUST_BACKTRACE=1 cargo llvm-cov --jobs "$(nproc)" --package tests --package tokenizers --lcov --output-path "coverage-reports/coverage-integration-${{ init.pg-version }}-${{ init.pg-impl }}-${{ init.arch }}.lcov"
+
+        sudo chown -R "$(whoami)" "/usr/share/postgresql/${{ init.pg-version }}/" "/usr/lib/postgresql/${{ init.pg-version }}/"
+        (
+          cd pg_search
+          RUST_BACKTRACE=1 cargo llvm-cov --jobs "$(nproc)" --features pg${{ init.pg-version }} --no-default-features --lcov --output-path "../coverage-reports/coverage-unit-${{ init.pg-version }}-${{ init.pg-impl }}-${{ init.arch }}.lcov"
+        )
+      else
+        export DATABASE_URL="postgresql://localhost:288${{ init.pg-version }}/pg_search"
+        PGRX_BIN_DIR="$(ls -d ~/.pgrx/${{ init.pg-version }}.*/pgrx-install/bin | head -n 1)"
+
+        RUST_BACKTRACE=1 cargo pgrx start pg${{ init.pg-version }}
+        "$PGRX_BIN_DIR/createdb" -p "288${{ init.pg-version }}" -h localhost pg_search
+
+        RUST_BACKTRACE=1 cargo test --jobs "$(nproc)" --no-default-features --package tests --package tokenizers -- --skip replication --skip ephemeral
+
+        if ! cargo pgrx regress --package pg_search pg${{ init.pg-version }} --auto; then
+          git diff
+          exit 1
+        fi
+      fi
+    filter:
+      - Cargo.toml
+      - Cargo.lock
+      - pg_search/**
+      - tests/**
+      - tokenizers/**
+    outputs:
+      filesystem: false
+      artifacts:
+        - key: coverage-reports
+          path: coverage-reports

@@ -1,0 +1,168 @@
+on:
+  cli:
+    init:
+      commit-sha: ${{ event.git.sha }}
+      git-ref: ${{ event.git.ref }}
+      trigger-kind: cli
+  github:
+    pull_request:
+      if: ${{ event.github.pull_request.pull_request.base.ref == 'main' || event.github.pull_request.pull_request.base.ref =~ '^0\\..*\\.x$' || starts-with(event.github.pull_request.pull_request.base.ref, 'moe/') }}
+      actions: [opened, synchronize, reopened]
+      init:
+        base-ref: ${{ event.github.pull_request.pull_request.base.sha }}
+        commit-sha: ${{ event.git.sha }}
+        git-ref: ${{ event.git.ref }}
+        head-ref: ${{ event.git.sha }}
+        pr-number: ${{ event.github.pull_request.number }}
+        trigger-kind: pull_request
+  cron:
+    - key: test-pg-search-nightly
+      schedule: '0 7 * * *'
+      init:
+        commit-sha: ${{ event.git.sha }}
+        git-ref: ${{ event.git.ref }}
+        trigger-kind: cron
+  dispatch:
+    key: isaacvando-paradedb-test-pg-search
+    init:
+      commit-sha: ${{ event.git.sha }}
+      git-ref: ${{ event.git.ref }}
+      trigger-kind: dispatch
+
+base:
+  image: ubuntu:24.04
+  config: rwx/base 1.0.0
+
+concurrency-pools:
+  - id: isaacvando/paradedb:test-pg_search:pr-${{ init.pr-number }}
+    if: ${{ init.trigger-kind == 'pull_request' }}
+    capacity: 1
+    on-overflow: cancel-running
+  - id: isaacvando/paradedb:test-pg_search:ref-${{ init.git-ref }}
+    if: ${{ init.trigger-kind != 'pull_request' }}
+    capacity: 1
+    on-overflow: cancel-running
+
+tasks:
+  - key: github-cli
+    if: ${{ init.trigger-kind == 'pull_request' }}
+    call: github/install-cli 1.0.10
+
+  - key: pr-matched-paths
+    if: ${{ init.trigger-kind == 'pull_request' }}
+    use: github-cli
+    call: github/compare 1.0.8
+    with:
+      repository: isaacvando/paradedb
+      base-ref: ${{ init.base-ref }}
+      head-ref: ${{ init.head-ref }}
+      github-token: ${{ github.token }}
+      patterns: |
+        Cargo.toml
+        Cargo.lock
+        .github/workflows/test-pg_search.yml
+        pg_search/**
+        tests/**
+        tokenizers/**
+
+  - key: pr-path-filter
+    if: ${{ init.trigger-kind == 'pull_request' }}
+    run: |
+      cat <<'EOF' > matched-changes.txt
+      ${{ tasks.pr-matched-paths.values.changes }}
+      EOF
+
+      sed '/^pg_search\/README\.md$/d;/^$/d' matched-changes.txt > relevant-changes.txt
+
+      if [ -s relevant-changes.txt ]; then
+        echo true > "$RWX_VALUES/have-changes"
+        cat relevant-changes.txt > "$RWX_VALUES/changes"
+      else
+        echo false > "$RWX_VALUES/have-changes"
+      fi
+
+  - key: test-matrix
+    run: |
+      if [ "${{ init.trigger-kind }}" = "cron" ]; then
+        cat <<'EOF' > "$RWX_VALUES/arm64-entries"
+        [
+          {"pg-version":"18","pg-impl":"system","arch":"arm64"},
+          {"pg-version":"18","pg-impl":"pgrx","arch":"arm64"}
+        ]
+        EOF
+
+        cat <<'EOF' > "$RWX_VALUES/x86_64-entries"
+        [
+          {"pg-version":"18","pg-impl":"system","arch":"amd64"}
+        ]
+        EOF
+      else
+        cat <<'EOF' > "$RWX_VALUES/arm64-entries"
+        [
+          {"pg-version":"15","pg-impl":"system","arch":"arm64"},
+          {"pg-version":"16","pg-impl":"system","arch":"arm64"},
+          {"pg-version":"17","pg-impl":"system","arch":"arm64"},
+          {"pg-version":"18","pg-impl":"system","arch":"arm64"},
+          {"pg-version":"18","pg-impl":"pgrx","arch":"arm64"}
+        ]
+        EOF
+
+        cat <<'EOF' > "$RWX_VALUES/x86_64-entries"
+        [
+          {"pg-version":"18","pg-impl":"system","arch":"amd64"}
+        ]
+        EOF
+      fi
+
+  - key: test-pg-search-arm64
+    if: ${{ init.trigger-kind != 'pull_request' || tasks.pr-path-filter.values.have-changes }}
+    parallel:
+      key: test-pg-search-pg${{ parallel.pg-version }}-${{ parallel.pg-impl }}-${{ parallel.arch }}
+      values: ${{ tasks.test-matrix.values.arm64-entries }}
+    call: ${{ run.dir }}/test-pg_search-matrix-entry-arm64.yml
+    init:
+      arch: ${{ parallel.arch }}
+      commit-sha: ${{ init.commit-sha }}
+      pg-impl: ${{ parallel.pg-impl }}
+      pg-version: ${{ parallel.pg-version }}
+
+  - key: test-pg-search-x86_64
+    if: ${{ init.trigger-kind != 'pull_request' || tasks.pr-path-filter.values.have-changes }}
+    parallel:
+      key: test-pg-search-pg${{ parallel.pg-version }}-${{ parallel.pg-impl }}-${{ parallel.arch }}
+      values: ${{ tasks.test-matrix.values.x86_64-entries }}
+    call: ${{ run.dir }}/test-pg_search-matrix-entry-x86_64.yml
+    init:
+      arch: ${{ parallel.arch }}
+      commit-sha: ${{ init.commit-sha }}
+      pg-impl: ${{ parallel.pg-impl }}
+      pg-version: ${{ parallel.pg-version }}
+
+  - key: upload-coverage
+    after: [test-pg-search-arm64, test-pg-search-x86_64]
+    if: ${{ init.trigger-kind != 'pull_request' || tasks.pr-path-filter.values.have-changes }}
+    env:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      ARM64_COVERAGE_DIR: ${{ tasks.test-pg-search-arm64.tasks.run-tests.artifacts.coverage-reports }}
+      X86_64_COVERAGE_DIR: ${{ tasks.test-pg-search-x86_64.tasks.run-tests.artifacts.coverage-reports }}
+    run: |
+      set -euo pipefail
+
+      sudo apt-get update
+      sudo apt-get install -y --no-install-recommends curl
+
+      # TODO: Replace this direct Codecov CLI invocation with a native RWX package if one becomes available.
+      curl -Os https://uploader.codecov.io/latest/linux/codecov
+      chmod +x codecov
+
+      find "$ARM64_COVERAGE_DIR" "$X86_64_COVERAGE_DIR" -type f -name '*.lcov' | sort > coverage-files.txt
+
+      if [ ! -s coverage-files.txt ]; then
+        echo "No LCOV reports were produced."
+        exit 1
+      fi
+
+      while IFS= read -r report; do
+        [ -n "$report" ] || continue
+        ./codecov --verbose upload-process --disable-search -t "$CODECOV_TOKEN" -n "$(basename "$report" .lcov)" -f "$report" || true
+      done < coverage-files.txt
