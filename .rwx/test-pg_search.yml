@@ -8,6 +8,9 @@ base:
   image: ubuntu:24.04
   config: rwx/base 1.0.0
 
+tool-cache:
+  vault: paradedb
+
 tasks:
   - key: code
     call: git/clone 2.0.7
@@ -112,7 +115,8 @@ tasks:
       cd pg_search
       cargo pgrx install --sudo --features block_tracker --pg-config="$PG_CONFIG_PATH"
 
-      # TODO: filter out docs etc
+    tool-cache: pgrx-install-extension
+    # TODO: filter out docs etc
 
   - key: run-tests
     use: [cargo-llvm-cov, install-extension]
