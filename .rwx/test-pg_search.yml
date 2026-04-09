@@ -33,6 +33,13 @@ tasks:
     with:
       rust-version: ${{ tasks.rust-version.values.version }}
 
+  - key: pgrx-version
+    use: code
+    run: |
+      sed -nE 's/^pgrx[[:space:]]*=[[:space:]]*"=?([^"]+)"/\1/p' Cargo.toml > "$RWX_VALUES/version"
+    filter:
+      - Cargo.toml
+
   - key: llvm-tools-preview
     use: [rust, system-dependencies]
     run: |
@@ -40,12 +47,11 @@ tasks:
       rustup component add llvm-tools-preview
 
   - key: cargo-pgrx
-    use: [rust, code, system-dependencies]
+    use: [rust, pgrx-version, system-dependencies]
+    env:
+      PGRX_VERSION: ${{ tasks.pgrx-version.values.version }}
     run: |
-      PGRX_VERSION=$(sed -nE 's/^pgrx[[:space:]]*=[[:space:]]*"=?([^"]+)"/\1/p' Cargo.toml)
-      cargo install -j "$(nproc)" --locked cargo-pgrx --version $PGRX_VERSION --debug
-    filter:
-      - Cargo.toml
+      cargo install -j "$(nproc)" --locked cargo-pgrx --version "$PGRX_VERSION" --debug
 
   - key: cargo-llvm-cov
     use: [rust, llvm-tools-preview]
