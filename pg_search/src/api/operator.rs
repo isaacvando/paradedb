@@ -554,7 +554,7 @@ pub unsafe fn field_name_from_node(
                 // Otherwise, the query is ambiguous and we need to error.
                 let mut names: Vec<String> = candidate_field_names
                     .iter()
-                    .map(|f| format!("`{}`", f))
+                    .map(|g| format!("`{}`", g))
                     .collect();
                 names.sort();
 
