@@ -1,6 +1,8 @@
 on:
   github:
     push:
+      init:
+        commit-sha: ${{ event.git.sha }}
   cli:
     init:
       commit-sha: ${{ event.git.sha }}
@@ -70,7 +72,11 @@ tasks:
         lsof \
         pkg-config \
         wget \
-        zlib1g-dev
+        zlib1g-dev \
+        autoconf \
+        automake \
+        libtool
+        
       # TODO: remove duplication here, this was copied from citus
       sudo apt-get install -y --no-install-recommends \
         build-essential clang flex bison pkg-config ca-certificates git \
@@ -109,7 +115,7 @@ tasks:
 
   - key: install-extension
     use: [code, install-system-managed-postgres, install-citus, install-pgvector]
-    tool-cache: pgrx
+    tool-cache: test-pg_search-install-extension
     run: |
       sed -i "s/^#shared_preload_libraries = .*/shared_preload_libraries = 'citus,pg_search'/" "$HOME/.pgrx/data-18/postgresql.conf"
       sed -i "s/^max_connections = .*/max_connections = 300/" "$HOME/.pgrx/data-18/postgresql.conf"
@@ -120,7 +126,7 @@ tasks:
 
   - key: run-unit-tests
     use: [cargo-llvm-cov, install-extension]
-    tool-cache: pgrx
+    tool-cache: test-pg_search-run-unit-tests
     timeout: 30m
     run: |
       cd pg_search
@@ -134,7 +140,7 @@ tasks:
 
   - key: run-integration-tests
     use: [cargo-llvm-cov, install-extension]
-    tool-cache: pgrx
+    tool-cache: test-pg_search-run-integration-tests
     timeout: 30m
     run: |
       cd pg_search

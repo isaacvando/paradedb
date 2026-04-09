@@ -27,6 +27,8 @@ mod proximity;
 mod searchqueryinput;
 mod slop;
 
+// comment
+
 use crate::api::operator::boost::{boost_to_boost, BoostType};
 use crate::api::operator::fuzzy::{fuzzy_to_fuzzy, FuzzyType};
 use crate::api::operator::slop::{slop_to_slop, SlopType};
