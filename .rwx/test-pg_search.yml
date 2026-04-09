@@ -1,7 +1,9 @@
 on:
   github:
     push:
-
+  cli:
+    init:
+      commit-sha: ${{ event.git.sha }}
 base:
   image: ubuntu:24.04
   config: rwx/base 1.0.0
@@ -76,7 +78,6 @@ tasks:
         libreadline-dev zlib1g-dev libssl-dev libkrb5-dev liblz4-dev libzstd-dev \
         libcurl4-openssl-dev
 
-
   - key: install-system-managed-postgres
     use: system-dependencies
     run: |
@@ -108,7 +109,7 @@ tasks:
       sudo PG_CONFIG="${PG_CONFIG}" make install -j"$(nproc)"
 
   - key: install-extension
-    use: [intall-citus, install-pgvector, system-dependencies, code]      
+    use: [install-citus, install-pgvector, system-dependencies, code]
     run: |
       sed -i "s/^#shared_preload_libraries = .*/shared_preload_libraries = 'citus,pg_search'/" "$HOME/.pgrx/data-18/postgresql.conf"
       sed -i "s/^max_connections = .*/max_connections = 300/" "$HOME/.pgrx/data-18/postgresql.conf"
@@ -131,4 +132,4 @@ tasks:
       # TODO add the rest of the tests
 
 
-    
+
