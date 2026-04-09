@@ -28,19 +28,14 @@ tasks:
     with:
       rust-version: ${{ tasks.rust-version.values.version }}
 
-  - key: rust-bin-path
-    use: rust
-    run: |
-      test -x "$HOME/.cargo/bin/rustup"
-      test -x "$HOME/.cargo/bin/cargo"
-      echo "$HOME/.cargo/bin" > "$RWX_ENV/PATH"
-
   - key: llvm-tools-preview
-    use: rust-bin-path
-    run: rustup component add llvm-tools-preview
+    use: [rust, system-dependencies]
+    run: |
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+      rustup component add llvm-tools-preview
 
   - key: pgrx-version
-    use: [code, rust-bin-path]
+    use: [code, rust]
     run: |
       cd pg_search
       cargo tree --depth 1 -i pgrx -p pg_search | head -n 1 | sed -E 's/.*v([0-9]+\.[0-9]+\.[0-9]+).*/\1/' > "$RWX_VALUES/version"
@@ -50,11 +45,11 @@ tasks:
       - pg_search/Cargo.toml
 
   - key: cargo-pgrx
-    use: [rust-bin-path, pgrx-version]
+    use: [rust, pgrx-version]
     run: cargo install -j "$(nproc)" --locked cargo-pgrx --version "${{ tasks.pgrx-version.values.version }}" --debug
 
   - key: cargo-llvm-cov
-    use: [rust-bin-path, llvm-tools-preview]
+    use: [rust, llvm-tools-preview]
     run: cargo install cargo-llvm-cov --locked
 
   - key: system-dependencies
