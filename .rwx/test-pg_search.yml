@@ -121,6 +121,7 @@ tasks:
   - key: run-unit-tests
     use: [cargo-llvm-cov, install-extension]
     tool-cache: pgrx
+    timeout: 30m
     run: |
       cd pg_search
       sudo chown -R $(whoami) /var/run/postgresql/
@@ -134,6 +135,7 @@ tasks:
   - key: run-integration-tests
     use: [cargo-llvm-cov, install-extension]
     tool-cache: pgrx
+    timeout: 30m
     run: |
       cd pg_search
       sudo chown -R $(whoami) /var/run/postgresql/
