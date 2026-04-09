@@ -1,0 +1,134 @@
+on:
+  github:
+    push:
+
+base:
+  image: ubuntu:24.04
+  config: rwx/base 1.0.0
+
+tasks:
+  - key: code
+    call: git/clone 2.0.7
+    with:
+      repository: https://github.com/isaacvando/paradedb.git
+      ref: ${{ init.commit-sha }}
+      github-token: ${{ github.token }}
+
+  - key: rust-version
+    use: code
+    run: |
+      sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml > "$RWX_VALUES/version"
+    filter:
+      - rust-toolchain.toml
+
+  - key: rust
+    call: rust-lang/install 1.0.6
+    with:
+      rust-version: ${{ tasks.rust-version.values.version }}
+
+  - key: llvm-tools-preview
+    use: rust
+    run: rustup component add llvm-tools-preview
+
+  - key: pgrx-version
+    use: [code, rust]
+    run: |
+      cd pg_search
+      cargo tree --depth 1 -i pgrx -p pg_search | head -n 1 | sed -E 's/.*v([0-9]+\.[0-9]+\.[0-9]+).*/\1/' > "$RWX_VALUES/version"
+    filter:
+      - Cargo.toml
+      - Cargo.lock
+      - pg_search/Cargo.toml
+
+  - key: cargo-pgrx
+    use: [rust, pgrx-version]
+    run: cargo install -j "$(nproc)" --locked cargo-pgrx --version "${{ tasks.pgrx-version.values.version }}" --debug
+
+  - key: cargo-llvm-cov
+    use: rust
+    run: cargo install cargo-llvm-cov --locked
+
+  - key: system-dependencies
+    run: |
+      sudo apt-get update
+      sudo apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        clang \
+        curl \
+        flex \
+        bison \
+        git \
+        gnupg \
+        libcurl4-openssl-dev \
+        libkrb5-dev \
+        liblz4-dev \
+        libreadline-dev \
+        libssl-dev \
+        libzstd-dev \
+        lsof \
+        pkg-config \
+        wget \
+        zlib1g-dev
+      # TODO: remove duplication here, this was copied from citus
+      sudo apt-get install -y --no-install-recommends \
+        build-essential clang flex bison pkg-config ca-certificates git \
+        libreadline-dev zlib1g-dev libssl-dev libkrb5-dev liblz4-dev libzstd-dev \
+        libcurl4-openssl-dev
+
+
+  - key: install-system-managed-postgres
+    use: system-dependencies
+    run: |
+      curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor | sudo tee /usr/share/keyrings/postgresql.gpg >/dev/null
+      echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] http://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+      sudo apt-get update
+      sudo apt-get install -y "postgresql-18" "postgresql-server-dev-18"
+      cargo pgrx init "--pg${{ init.pg-version }}=/usr/lib/postgresql/18/bin/pg_config"
+      PG_CONFIG_PATH="/usr/lib/postgresql/18/bin/pg_config"
+
+  - key: install-pgvector
+    use: system-dependencies
+    run: |
+      git clone --branch v0.8.1 https://github.com/pgvector/pgvector.git
+      cd pgvector/
+      PG_CONFIG=~/.pgrx/18.*/pgrx-install/bin/pg_config make -j
+      PG_CONFIG=~/.pgrx/18.*/pgrx-install/bin/pg_config make install -j
+
+  - key: install-citus
+    use: system-dependencies
+    run: |
+      set -euxo pipefail
+
+      git clone --depth 1 --branch v14.0.0 https://github.com/citusdata/citus.git
+      cd citus
+      PG_CONFIG="/usr/lib/postgresql/18/bin/pg_config"
+      PG_CONFIG="${PG_CONFIG}" ./configure
+      PG_CONFIG="${PG_CONFIG}" make -j"$(nproc)"
+      sudo PG_CONFIG="${PG_CONFIG}" make install -j"$(nproc)"
+
+  - key: install-extension
+    use: [intall-citus, install-pgvector, system-dependencies, code]      
+    run: |
+      sed -i "s/^#shared_preload_libraries = .*/shared_preload_libraries = 'citus,pg_search'/" "$HOME/.pgrx/data-18/postgresql.conf"
+      sed -i "s/^max_connections = .*/max_connections = 300/" "$HOME/.pgrx/data-18/postgresql.conf"
+      cd pg_search
+      cargo pgrx install --sudo --features block_tracker --pg-config="$PG_CONFIG_PATH"
+
+      # TODO: filter out docs etc
+
+  - key: run-tests
+    use: [cargo-llvm-cov, install-extension]
+    run: |
+      cd pg_search
+      sudo chown -R $(whoami) /var/run/postgresql/
+      RUST_BACKTRACE=1 cargo pgrx start pg18
+
+      sudo chown -R $(whoami) /usr/share/postgresql/18/ /usr/lib/postgresql/18/
+      export DATABASE_URL=postgresql://localhost:28818/postgres
+      RUST_BACKTRACE=1 cargo llvm-cov --jobs $(nproc) --features pg18 --no-default-features --lcov --output-path ../coverage-unit-18-system-x64.lcov
+
+      # TODO add the rest of the tests
+
+
+    
