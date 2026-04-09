@@ -35,7 +35,7 @@ tasks:
       rustup component add llvm-tools-preview
 
   - key: cargo-pgrx
-    use: [rust, code]
+    use: [rust, code, system-dependencies]
     run: |
       PGRX_VERSION=$(sed -nE 's/^pgrx[[:space:]]*=[[:space:]]*"=?([^"]+)"/\1/p' Cargo.toml)
       cargo install -j "$(nproc)" --locked cargo-pgrx --version $PGRX_VERSION --debug
@@ -89,8 +89,8 @@ tasks:
     run: |
       git clone --branch v0.8.1 https://github.com/pgvector/pgvector.git
       cd pgvector/
-      PG_CONFIG=~/.pgrx/18.*/pgrx-install/bin/pg_config make -j
-      PG_CONFIG=~/.pgrx/18.*/pgrx-install/bin/pg_config make install -j
+      sudo PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config make -j
+      sudo PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config make install -j
 
   - key: install-citus
     use: [system-dependencies, install-system-managed-postgres]
@@ -105,7 +105,7 @@ tasks:
       sudo PG_CONFIG="${PG_CONFIG}" make install -j"$(nproc)"
 
   - key: install-extension
-    use: [install-citus, install-pgvector, install-system-managed-postgres, code]
+    use: [code, install-system-managed-postgres, install-citus, install-pgvector]
     run: |
       sed -i "s/^#shared_preload_libraries = .*/shared_preload_libraries = 'citus,pg_search'/" "$HOME/.pgrx/data-18/postgresql.conf"
       sed -i "s/^max_connections = .*/max_connections = 300/" "$HOME/.pgrx/data-18/postgresql.conf"
