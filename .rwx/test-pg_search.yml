@@ -109,17 +109,18 @@ tasks:
 
   - key: install-extension
     use: [code, install-system-managed-postgres, install-citus, install-pgvector]
+    tool-cache: pgrx
     run: |
       sed -i "s/^#shared_preload_libraries = .*/shared_preload_libraries = 'citus,pg_search'/" "$HOME/.pgrx/data-18/postgresql.conf"
       sed -i "s/^max_connections = .*/max_connections = 300/" "$HOME/.pgrx/data-18/postgresql.conf"
       cd pg_search
       cargo pgrx install --sudo --features block_tracker --pg-config="$PG_CONFIG_PATH"
 
-    tool-cache: pgrx-install-extension
     # TODO: filter out docs etc
 
-  - key: run-tests
+  - key: run-unit-tests
     use: [cargo-llvm-cov, install-extension]
+    tool-cache: pgrx
     run: |
       cd pg_search
       sudo chown -R $(whoami) /var/run/postgresql/
@@ -129,4 +130,17 @@ tasks:
       export DATABASE_URL=postgresql://localhost:28818/postgres
       RUST_BACKTRACE=1 cargo llvm-cov --jobs $(nproc) --features pg18 --no-default-features --lcov --output-path ../coverage-unit-18-system-x64.lcov
 
-      # TODO add the rest of the tests
+
+  - key: run-integration-tests
+    use: [cargo-llvm-cov, install-extension]
+    tool-cache: pgrx
+    run: |
+      cd pg_search
+      sudo chown -R $(whoami) /var/run/postgresql/
+      RUST_BACKTRACE=1 cargo pgrx start pg18
+
+      export DATABASE_URL=postgresql://localhost:28818/postgres
+      export PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
+      RUST_BACKTRACE=1 cargo llvm-cov --jobs $(nproc) --package tests --package tokenizers --lcov --output-path coverage-integration-18-system-x64.lcov
+
+# TODO need pgrx managed install to do regression tests
